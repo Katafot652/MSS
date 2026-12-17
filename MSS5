@@ -1,0 +1,107 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import signal
+
+# Дискретна модель з лабораторної роботи № 3 (варіант 14, T = 0.5 с, ZOH)
+N_VAR = 14
+a2, a1, a0, b = 1.0, 2 + 0.1 * N_VAR, 5 + 0.2 * N_VAR, 1.0
+T = 0.5
+numd, dend, _ = signal.cont2discrete(([b], [a2, a1, a0]), T, method='zoh')
+numd = np.trim_zeros(np.squeeze(numd), 'f')
+dend = np.squeeze(dend)
+sys_d = (numd, dend, T)
+
+n = 200                 # кількість відліків у реалізації
+k = np.arange(n)
+np.random.seed(14)
+
+# Одна реалізація: на вході білий шум N(0, 1)
+eps = np.random.normal(0, 1, n)
+_, y1 = signal.dlsim(sys_d, eps)
+y1 = np.squeeze(y1)
+
+fig, ax = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+ax[0].plot(k, eps, lw=0.8)
+ax[0].set_ylabel('x[k] (білий шум)')
+ax[1].plot(k, y1, color='tab:orange', lw=1)
+ax[1].set_ylabel('y[k]')
+ax[1].set_xlabel('номер відліку k')
+for a_ in ax:
+    a_.grid(True)
+ax[0].set_title('Одна реалізація вхідного та вихідного процесів')
+plt.tight_layout()
+plt.show()
+
+N_MAX = 1000
+ensemble = np.zeros((N_MAX, n))
+
+for i in range(N_MAX):                       # цикл по реалізаціях
+    noise = np.random.normal(0, 1, n)
+    _, yi = signal.dlsim(sys_d, noise)
+    ensemble[i, :] = np.squeeze(yi)
+
+ens100 = ensemble[:100, :]                   # ансамбль із N = 100 реалізацій
+print('Розмір ансамблю N = 100:', ens100.shape)
+
+plt.figure(figsize=(10, 4.5))
+for i in range(100):
+    plt.plot(k, ens100[i], color='gray', lw=0.4, alpha=0.5)
+plt.plot(k, ens100.mean(axis=0), 'r', lw=2, label='середнє за ансамблем')
+plt.xlabel('номер відліку k')
+plt.ylabel('y[k]')
+plt.title('Ансамбль із 100 реалізацій вихідного процесу')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+mean_est = np.mean(ens100, axis=0)
+var_est = np.var(ens100, axis=0)
+
+# Теоретична дисперсія: Var y[k] = sum_{j<=k} g[j]^2, де g - імпульсна характеристика дискретної моделі
+pulse = np.zeros(n)
+pulse[0] = 1.0
+_, g = signal.dlsim(sys_d, pulse)
+g = np.squeeze(g)
+var_theory = np.cumsum(g ** 2)
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+ax[0].plot(k, mean_est)
+ax[0].axhline(0, color='k', lw=0.8, label='теорія: 0')
+ax[0].set_title('Оцінка математичного сподівання (N = 100)')
+ax[0].set_ylabel('m[k]')
+ax[1].plot(k, var_est, label='оцінка (N = 100)')
+ax[1].plot(k, var_theory, 'r--', label='теорія')
+ax[1].set_title('Оцінка дисперсії (N = 100)')
+ax[1].set_ylabel('D[k]')
+for a_ in ax:
+    a_.set_xlabel('номер відліку k')
+    a_.grid(True)
+    a_.legend()
+plt.tight_layout()
+plt.show()
+
+ss = slice(20, None)       # усталена ділянка (після перехідного процесу)
+print('Усталена дисперсія: теорія = %.5f, оцінка (N=100) = %.5f' % (var_theory[-1], var_est[ss].mean()))
+print('max|m[k]| на усталеній ділянці = %.4f' % np.max(np.abs(mean_est[ss])))
+
+sizes = [10, 30, 100, 300, 1000]
+errors = []
+for Nr in sizes:
+    v = np.var(ensemble[:Nr, :], axis=0)
+    errors.append(np.sqrt(np.mean((v - var_theory) ** 2)))     # СКВ похибки оцінки дисперсії
+
+print(f"{'N':>6} | {'СКВ похибки D[k]':>17} | {'усталена D (оцінка)':>20}")
+for Nr, e in zip(sizes, errors):
+    v_ss = np.var(ensemble[:Nr, :], axis=0)[ss].mean()
+    print(f'{Nr:>6} | {e:>17.5f} | {v_ss:>20.5f}')
+
+plt.figure(figsize=(7, 4.5))
+plt.loglog(sizes, errors, 'o-', label='похибка оцінки дисперсії')
+ref = errors[0] * np.sqrt(sizes[0] / np.array(sizes))
+plt.loglog(sizes, ref, 'k--', label=r'орієнтир $\propto 1/\sqrt{N}$')
+plt.xlabel('Кількість реалізацій N')
+plt.ylabel('СКВ похибки оцінки D[k]')
+plt.title('Збіжність оцінки дисперсії (метод Монте-Карло)')
+plt.grid(True, which='both')
+plt.legend()
+plt.show()
