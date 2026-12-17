@@ -1,0 +1,166 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy import signal
+from statsmodels.regression.linear_model import yule_walker
+from statsmodels.graphics.tsaplots import plot_acf, plot_pacf
+from statsmodels.tsa.stattools import pacf
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+
+# Дискретна модель з лабораторної роботи № 3 (варіант N = 14, крок T1 = 0.5 с, метод ZOH)
+N = 14
+a2, a1, a0, b = 1.0, 2 + 0.1 * N, 5 + 0.2 * N, 1.0
+T = 0.5
+numd, dend, _ = signal.cont2discrete(([b], [a2, a1, a0]), T, method='zoh')
+numd = np.trim_zeros(np.squeeze(numd), 'f')
+dend = np.squeeze(dend)
+
+# Вхідний сигнал: синусоїда x(t) = sin(w*t), до виходу додаємо гаусівський шум
+np.random.seed(14)
+n_total = 600
+k = np.arange(n_total)
+t = k * T
+x = np.sin(1.0 * t)
+_, y_clean = signal.dlsim((numd, dend, T), x)
+y_clean = np.squeeze(y_clean)
+y = y_clean + np.random.normal(0, 0.005, n_total)
+
+plt.figure(figsize=(10, 4))
+plt.plot(t, y, label='y[k] з шумом')
+plt.plot(t, y_clean, 'r', lw=1, alpha=0.7, label='y[k] без шуму')
+plt.xlabel('t, с')
+plt.ylabel('y[k]')
+plt.title('Вихідний часовий ряд дискретної моделі')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+# Ковзне середнє та дисперсія (вікно 50 відліків) для початкового ряду
+win = 50
+roll_mean = pd.Series(y).rolling(win).mean()
+roll_var = pd.Series(y).rolling(win).var()
+
+fig, ax = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+ax[0].plot(t, roll_mean)
+ax[0].set_ylabel('Ковзне середнє')
+ax[1].plot(t, roll_var, color='tab:orange')
+ax[1].set_ylabel('Ковзна дисперсія')
+ax[1].set_xlabel('t, с')
+for a_ in ax:
+    a_.grid(True)
+ax[0].set_title(f'Перевірка стаціонарності (вікно {win} відліків)')
+plt.tight_layout()
+plt.show()
+
+# Відкидаємо перехідну ділянку на початку (перші 20 відліків)
+BURN = 20
+s = y[BURN:]
+half = len(s) // 2
+print('Перша половина ряду:  середнє = %.5f, дисперсія = %.6f' % (s[:half].mean(), s[:half].var()))
+print('Друга половина ряду:  середнє = %.5f, дисперсія = %.6f' % (s[half:].mean(), s[half:].var()))
+
+# Розбиття на навчальну й тестову частини (80 / 20)
+n_train = int(0.8 * len(s))
+train_raw, test_raw = s[:n_train], s[n_train:]
+mu = train_raw.mean()            # середнє визначаємо лише за навчальною вибіркою
+train, test = train_raw - mu, test_raw - mu
+print('Навчальна вибірка:', len(train), '| тестова:', len(test), '| середнє train =', mu)
+
+# ACF та PACF навчальної вибірки
+fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+plot_acf(train, ax=ax[0], lags=30, bartlett_confint=False)
+plot_pacf(train, ax=ax[1], lags=30, method='ywm')
+ax[0].set_xlabel('лаг')
+ax[1].set_xlabel('лаг')
+plt.tight_layout()
+plt.show()
+
+pc = pacf(train, nlags=15, method='ywm')
+ci = 1.96 / np.sqrt(len(train))
+print('Межа довірчого інтервалу PACF: ±%.3f' % ci)
+print('Значущі лаги PACF (з перших 15):', [i for i in range(1, 16) if abs(pc[i]) > ci])
+
+p0 = 5      # порядок за графіком PACF (останній значущий лаг)
+
+# Метод Юла-Уокера
+rho, sigma = yule_walker(train, order=p0, method='mle')
+
+# Лінійна регресія на лагових ознаках: y[k] = c1*y[k-1] + ... + cp*y[k-p]
+def lag_matrix(series, p):
+    X = np.column_stack([series[p - j - 1: len(series) - j - 1] for j in range(p)])
+    return X, series[p:]
+
+X_tr, y_tr = lag_matrix(train, p0)
+lr = LinearRegression().fit(X_tr, y_tr)
+
+print(f'AR({p0}): коефіцієнти')
+print(f"{'':>4} | {'Юл-Уокер':>10} | {'Регресія':>10}")
+for j in range(p0):
+    print(f'phi{j+1:<1} | {rho[j]:>10.4f} | {lr.coef_[j]:>10.4f}')
+print('Вільний член регресії:', lr.intercept_)
+
+# Однокрокова якість підгонки на навчальній вибірці
+rmse_yw_1 = np.sqrt(np.mean((y_tr - X_tr @ rho) ** 2))
+rmse_lr_1 = np.sqrt(np.mean((y_tr - lr.predict(X_tr)) ** 2))
+print('Однокроковий RMSE на навчальній вибірці: Юл-Уокер = %.5f, регресія = %.5f' % (rmse_yw_1, rmse_lr_1))
+
+def forecast(coefs, history, steps):
+    """Рекурентний прогноз: кожне нове значення обчислюється за попередніми прогнозами."""
+    p = len(coefs)
+    buf = list(history[-p:])
+    out = []
+    for _ in range(steps):
+        v = sum(coefs[j] * buf[-1 - j] for j in range(p))
+        out.append(v)
+        buf.append(v)
+    return np.array(out)
+
+pred = forecast(rho, train, len(test))               # модель Юла-Уокера
+pred_lr = forecast(lr.coef_, train, len(test))        # модель лінійної регресії (вільний член ~ 0)
+t_tr = np.arange(len(train))
+t_te = np.arange(len(train), len(train) + len(test))
+
+plt.figure(figsize=(10, 4))
+plt.plot(t_tr[-60:], train[-60:], color='gray', label='навчальна вибірка (кінець)')
+plt.plot(t_te, test, label='тестові дані (факт)')
+plt.plot(t_te, pred, '--', label=f'прогноз AR({p0}), Юл-Уокер')
+plt.plot(t_te, pred_lr, ':', lw=2, label=f'прогноз AR({p0}), регресія')
+plt.xlabel('номер відліку k')
+plt.ylabel('y[k] - середнє')
+plt.title(f'Рекурентний прогноз моделі AR({p0})')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+def metrics(actual, predicted):
+    return {'RMSE': np.sqrt(mean_squared_error(actual, predicted)),
+            'MAE': mean_absolute_error(actual, predicted),
+            'R2': r2_score(actual, predicted)}
+
+for name, pr in (('Юл-Уокер', pred), ('регресія', pred_lr)):
+    m = metrics(test, pr)
+    print(f'AR({p0}), {name:>8}:  RMSE = {m["RMSE"]:.5f},  MAE = {m["MAE"]:.5f},  R2 = {m["R2"]:.4f}')
+print('Для порівняння: СКВ тестових даних =', test.std())
+
+orders = [2, p0, 8]
+rows = []
+plt.figure(figsize=(10, 4.5))
+plt.plot(t_te, test, 'k', lw=2, label='факт')
+for p in orders:
+    r_p, _ = yule_walker(train, order=p, method='mle')
+    pr = forecast(r_p, train, len(test))
+    mt = metrics(test, pr)
+    rows.append({'p': p, **mt})
+    plt.plot(t_te, pr, '--', label=f'AR({p})')
+plt.xlabel('номер відліку k')
+plt.ylabel('y[k] - середнє')
+plt.title('Прогноз моделей AR(p) різних порядків')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+table = pd.DataFrame(rows).set_index('p')
+print(table.round(5))
+best_p = table['RMSE'].idxmin()
+print('Найкращий порядок за RMSE: p =', best_p)
