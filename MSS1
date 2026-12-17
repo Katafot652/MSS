@@ -1,0 +1,114 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.integrate import solve_ivp
+
+# Номер варіанта (порядковий номер студента в списку групи)
+N = 14
+
+# Коефіцієнти рівняння a2*y'' + a1*y' + a0*y = b*x(t)
+a2 = 1.0
+a1 = 2 + 0.1 * N
+a0 = 5 + 0.2 * N
+b = 1.0
+
+print(f"Рівняння: {a2}*y'' + {a1:.1f}*y' + {a0:.1f}*y = {b}*x(t)")
+
+def rhs(t, x, u=1.0):
+    """Права частина системи у формі Коші; u - значення вхідного сигналу."""
+    y, dy = x
+    return [dy, (b * u - a1 * dy - a0 * y) / a2]
+
+T_END = 10.0
+t_span = (0.0, T_END)
+x0 = [0.0, 0.0]            # нульові початкові умови
+
+# Вхідний сигнал - одинична сходинка (u = 1)
+sol23 = solve_ivp(rhs, t_span, x0, method='RK23', max_step=0.01)
+t23, h23 = sol23.t, sol23.y[0]
+
+plt.figure(figsize=(8, 4))
+plt.plot(t23, h23, label='RK23, max_step = 0,01')
+plt.xlabel('t, с')
+plt.ylabel('h(t)')
+plt.title('Перехідна характеристика (метод RK23)')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+print('Кількість кроків:', len(t23) - 1, '| викликів правої частини:', sol23.nfev)
+
+sol45 = solve_ivp(rhs, t_span, x0, method='RK45', max_step=0.01)
+t45, h45 = sol45.t, sol45.y[0]
+
+plt.figure(figsize=(8, 4))
+plt.plot(t23, h23, label='RK23')
+plt.plot(t45, h45, '--', label='RK45')
+plt.xlabel('t, с')
+plt.ylabel('h(t)')
+plt.title('Порівняння методів RK23 та RK45 (крок 0,01)')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+# Різниця між методами на спільній сітці
+t_grid = np.arange(0, T_END + 1e-9, 0.01)
+h23_g = solve_ivp(rhs, t_span, x0, method='RK23', max_step=0.01, t_eval=t_grid).y[0]
+h45_g = solve_ivp(rhs, t_span, x0, method='RK45', max_step=0.01, t_eval=t_grid).y[0]
+print('max|h_RK23 - h_RK45| =', np.max(np.abs(h23_g - h45_g)))
+print('Кроків RK45:', len(t45) - 1, '| викликів правої частини RK45:', sol45.nfev)
+print('Усталене значення h(T) =', h45[-1], '| теоретичне b/a0 =', b / a0)
+
+# Еталонний розв'язок (високоточний, rtol = 1e-10)
+ref = solve_ivp(rhs, t_span, x0, method='DOP853', rtol=1e-10, atol=1e-12, t_eval=t_grid).y[0]
+
+steps = [0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001]
+err = {'RK23': [], 'RK45': []}
+nfev = {'RK23': [], 'RK45': []}
+
+for method in ('RK23', 'RK45'):
+    for h in steps:
+        s = solve_ivp(rhs, t_span, x0, method=method, max_step=h, t_eval=t_grid)
+        err[method].append(np.max(np.abs(s.y[0] - ref)))
+        nfev[method].append(s.nfev)
+
+print(f"{'h':>7} | {'RK23: похибка':>14} | {'RK23: викл.':>11} | {'RK45: похибка':>14} | {'RK45: викл.':>11}")
+for i, h in enumerate(steps):
+    print(f"{h:>7} | {err['RK23'][i]:>14.3e} | {nfev['RK23'][i]:>11d} | {err['RK45'][i]:>14.3e} | {nfev['RK45'][i]:>11d}")
+
+plt.figure(figsize=(7, 4.5))
+plt.loglog(steps, err['RK23'], 'o-', label='RK23')
+plt.loglog(steps, err['RK45'], 's-', label='RK45')
+plt.xlabel('Крок інтегрування h')
+plt.ylabel('Максимальна абсолютна похибка')
+plt.title('Залежність похибки від кроку')
+plt.grid(True, which='both')
+plt.legend()
+plt.show()
+
+dt = 0.001
+t_f = np.arange(0, T_END + 1e-9, dt)
+
+# Дельта-імпульс на вході: після імпульсу система вільно рухається
+# з початковими умовами y(0+) = 0, y'(0+) = b / a2
+g_sol = solve_ivp(lambda t, x: rhs(t, x, u=0.0), t_span, [0.0, b / a2],
+                  method='RK45', max_step=dt, t_eval=t_f)
+g = g_sol.y[0]
+
+# Перехідна характеристика на тій самій сітці
+h_f = solve_ivp(rhs, t_span, x0, method='RK45', max_step=dt, t_eval=t_f).y[0]
+
+# Числова похідна перехідної характеристики
+dh = np.gradient(h_f, t_f)
+
+plt.figure(figsize=(8, 4))
+plt.plot(t_f, g, label='g(t) - імпульсна характеристика')
+plt.plot(t_f, dh, '--', label='dh/dt (numpy.gradient)')
+plt.xlabel('t, с')
+plt.ylabel('g(t)')
+plt.title('Перевірка співвідношення g(t) = dh/dt')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+print('max|g - dh/dt| (уся сітка)      =', np.max(np.abs(g - dh)))
+print('max|g - dh/dt| (без крайніх точок) =', np.max(np.abs(g[1:-1] - dh[1:-1])))
