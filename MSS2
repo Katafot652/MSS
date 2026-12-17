@@ -1,0 +1,116 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import signal
+
+# Коефіцієнти з лабораторної роботи № 1 (варіант N = 14)
+N = 14
+a2 = 1.0
+a1 = 2 + 0.1 * N      # 3.4
+a0 = 5 + 0.2 * N      # 7.8
+b = 1.0
+
+num = [b]
+den = [a2, a1, a0]
+sys = signal.TransferFunction(num, den)
+
+print('W(s) = b / (a2*s^2 + a1*s + a0)')
+print('Чисельник:', sys.num)
+print('Знаменник:', sys.den)
+
+zeros = np.roots(num)      # чисельник - константа, нулів немає
+poles = np.roots(den)
+
+print('Нулі:', zeros)
+print('Полюси:', poles)
+print('Re(полюсів):', poles.real)
+
+plt.figure(figsize=(6, 5))
+plt.scatter(poles.real, poles.imag, marker='x', s=100, color='red', label='полюси')
+if len(zeros) > 0:
+    plt.scatter(zeros.real, zeros.imag, marker='o', s=80, facecolors='none',
+                edgecolors='blue', label='нулі')
+plt.axhline(0, color='k', lw=0.8)
+plt.axvline(0, color='k', lw=0.8)
+plt.xlabel('Re s')
+plt.ylabel('Im s')
+plt.title('Нулі та полюси W(s) на комплексній площині')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+print('Система стійка:', bool(np.all(poles.real < 0)))
+
+t = np.linspace(0, 10, 1000)
+t_h, h = signal.step(sys, T=t)
+t_g, g = signal.impulse(sys, T=t)
+
+fig, ax = plt.subplots(1, 2, figsize=(11, 4))
+ax[0].plot(t_h, h)
+ax[0].set_title('Перехідна характеристика h(t)')
+ax[1].plot(t_g, g, color='tab:orange')
+ax[1].set_title('Імпульсна перехідна характеристика g(t)')
+for a_ in ax:
+    a_.set_xlabel('t, с')
+    a_.grid(True)
+ax[0].set_ylabel('h(t)')
+ax[1].set_ylabel('g(t)')
+plt.tight_layout()
+plt.show()
+
+print('h(T) =', h[-1], '| b/a0 =', b / a0)
+print('max g(t) =', g.max(), 'при t =', t_g[np.argmax(g)])
+
+w = np.logspace(-1, 2, 1000)          # рад/с
+w, mag, phase = signal.bode(sys, w=w)
+
+fig, ax = plt.subplots(2, 1, figsize=(8, 7), sharex=True)
+ax[0].semilogx(w, mag)
+ax[0].set_ylabel('АЧХ, дБ')
+ax[0].set_title('Діаграма Боде')
+ax[0].grid(True, which='both')
+ax[1].semilogx(w, phase)
+ax[1].set_ylabel('ФЧХ, град')
+ax[1].set_xlabel('ω, рад/с')
+ax[1].grid(True, which='both')
+plt.tight_layout()
+plt.show()
+
+w0 = np.sqrt(a0 / a2)                 # власна частота
+w_ctrl = np.array([0.1, w0, 10.0])    # низька, власна, висока частоти
+_, mag_c, ph_c = signal.bode(sys, w=w_ctrl)
+
+# Очікувані значення
+mag_exp = [20 * np.log10(b / a0),                 # статичний коефіцієнт
+           20 * np.log10(b / (a1 * w0)),          # на власній частоті |W| = b/(a1*w0)
+           20 * np.log10(b / abs(a0 - 10.0**2 + 1j * a1 * 10.0))]
+# ФЧХ: phi(w) = -arg(a0 - a2*w^2 + j*a1*w); якісно: 0 -> -90 -> -180 град
+ph_exp = -np.degrees(np.arctan2(a1 * w_ctrl, a0 - a2 * w_ctrl**2))
+
+print(f"{'w, рад/с':>10} | {'АЧХ, дБ':>9} | {'очікув., дБ':>11} | {'ФЧХ, град':>10} | {'очікув., град':>13}")
+for i in range(3):
+    print(f"{w_ctrl[i]:>10.4f} | {mag_c[i]:>9.3f} | {mag_exp[i]:>11.3f} | {ph_c[i]:>10.2f} | {ph_exp[i]:>13.2f}")
+print('Власна частота w0 =', w0)
+
+a1_list = [3.4, 1.0, 0.4]
+w = np.logspace(-1, 2, 1000)
+
+fig, ax = plt.subplots(2, 1, figsize=(8, 7), sharex=True)
+print(f"{'a1':>5} | {'ζ':>6} | {'Re полюса':>10} | {'пік АЧХ, дБ':>11} | {'ω пік':>7}")
+for a1_ in a1_list:
+    s_ = signal.TransferFunction([b], [a2, a1_, a0])
+    w_, m_, p_ = signal.bode(s_, w=w)
+    ax[0].semilogx(w_, m_, label=f'a1 = {a1_}')
+    ax[1].semilogx(w_, p_, label=f'a1 = {a1_}')
+    zeta = a1_ / (2 * np.sqrt(a0 * a2))
+    pol = np.roots([a2, a1_, a0])
+    print(f"{a1_:>5} | {zeta:>6.3f} | {pol[0].real:>10.3f} | {m_.max():>11.2f} | {w_[np.argmax(m_)]:>7.3f}")
+
+ax[0].set_ylabel('АЧХ, дБ')
+ax[0].set_title('Вплив коефіцієнта a1 на діаграми Боде')
+ax[1].set_ylabel('ФЧХ, град')
+ax[1].set_xlabel('ω, рад/с')
+for a_ in ax:
+    a_.grid(True, which='both')
+    a_.legend()
+plt.tight_layout()
+plt.show()
