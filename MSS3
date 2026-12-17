@@ -1,0 +1,96 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import signal
+
+N = 14
+a2, a1, a0, b = 1.0, 2 + 0.1 * N, 5 + 0.2 * N, 1.0
+
+num_c, den_c = [b], [a2, a1, a0]
+sys_c = signal.TransferFunction(num_c, den_c)    # W(s) = 1 / (s^2 + 3.4 s + 7.8)
+
+T1 = 0.5      # крупний крок дискретизації, с
+T2 = 0.05     # дрібний крок дискретизації, с
+T_END = 10.0
+print('W(s): чисельник', sys_c.num, ', знаменник', sys_c.den)
+
+def discretize(T):
+    numd, dend, _ = signal.cont2discrete((num_c, den_c), T, method='zoh')
+    # прибираємо провідний нуль чисельника: W(z) = (b1*z + b2) / (z^2 + a1*z + a2)
+    return np.trim_zeros(np.squeeze(numd), 'f'), np.squeeze(dend)
+
+num1, den1 = discretize(T1)
+print('T1 =', T1)
+print('Чисельник W(z):', num1)
+print('Знаменник W(z):', den1)
+
+num2, den2 = discretize(T2)
+print('T2 =', T2)
+print('Чисельник W(z):', num2)
+print('Знаменник W(z):', den2)
+
+print()
+print('W(z) = (b1*z + b2) / (z^2 + a1*z + a2)')
+print(f"{'':>8} | {'b1':>10} {'b2':>10} | {'a1':>10} {'a2':>10}")
+for name, n_, d_ in (('T1=0.5', num1, den1), ('T2=0.05', num2, den2)):
+    print(f"{name:>8} | {n_[0]:>10.6f} {n_[1]:>10.6f} | {d_[1]:>10.6f} {d_[2]:>10.6f}")
+
+def sim_step(numd, dend, T):
+    n = int(round(T_END / T)) + 1
+    u = np.ones(n)                                   # одинична сходинка
+    t, y = signal.dlsim((numd, dend, T), u)
+    return np.squeeze(t), np.squeeze(y)
+
+t1, y1 = sim_step(num1, den1, T1)
+t2, y2 = sim_step(num2, den2, T2)
+print('Кількість відліків: T1 -', len(t1), ', T2 -', len(t2))
+
+fig, ax = plt.subplots(1, 2, figsize=(11, 4))
+ax[0].stem(t1, y1)
+ax[0].set_title(f'y[k], T1 = {T1} с')
+ax[1].stem(t2, y2)
+ax[1].set_title(f'y[k], T2 = {T2} с')
+for a_ in ax:
+    a_.set_xlabel('t, с')
+    a_.set_ylabel('y[k]')
+    a_.grid(True)
+plt.tight_layout()
+plt.show()
+
+t_f = np.arange(0, T_END + 1e-9, 0.001)
+_, h_f = signal.step(sys_c, T=t_f)
+
+plt.figure(figsize=(9, 4.5))
+plt.plot(t_f, h_f, 'k', lw=1.5, label='неперервний прототип')
+plt.step(t1, y1, where='post', label=f'дискретна, T1 = {T1} с')
+plt.step(t2, y2, where='post', label=f'дискретна, T2 = {T2} с')
+plt.xlabel('t, с')
+plt.ylabel('h(t)')
+plt.title('Перехідні характеристики: дискретні моделі та неперервний прототип')
+plt.grid(True)
+plt.legend()
+plt.show()
+
+# 1) похибка у вузлах дискретизації
+_, h_n1 = signal.step(sys_c, T=t1)
+_, h_n2 = signal.step(sys_c, T=t2)
+print('Похибка у вузлах:  T1 =', np.max(np.abs(y1 - h_n1)), ' T2 =', np.max(np.abs(y2 - h_n2)))
+
+# 2) похибка відтворення процесу між вузлами (ступінчасте утримання)
+def hold_error(t_k, y_k, T):
+    idx = np.minimum((t_f / T + 1e-9).astype(int), len(y_k) - 1)
+    return np.max(np.abs(h_f - y_k[idx]))
+print('Похибка між вузлами: T1 =', hold_error(t1, y1, T1), ' T2 =', hold_error(t2, y2, T2))
+
+# 3) максимум перехідної характеристики
+print('Максимум h(t):  неперервна =', h_f.max(), 'при t =', t_f[np.argmax(h_f)])
+print('                T1 =', y1.max(), 'при t =', t1[np.argmax(y1)])
+print('                T2 =', y2.max(), 'при t =', t2[np.argmax(y2)])
+
+for name, den_, T in (('T1', den1, T1), ('T2', den2, T2)):
+    z = np.roots(den_)
+    print(f'{name} = {T}: полюси z =', z)
+    print('   |z| =', np.abs(z), '| стійка:', bool(np.all(np.abs(z) < 1)))
+
+# Зв'язок з неперервними полюсами: z = exp(s*T)
+s_poles = np.roots(den_c)
+print('exp(s*T1):', np.abs(np.exp(s_poles * T1)), '| exp(s*T2):', np.abs(np.exp(s_poles * T2)))
