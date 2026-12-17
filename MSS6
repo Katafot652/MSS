@@ -1,0 +1,154 @@
+import glob
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.model_selection import TimeSeriesSplit, cross_val_score
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+from statsmodels.regression.linear_model import yule_walker
+
+files = glob.glob('/kaggle/input/**/*.csv', recursive=True)
+print('Знайдені файли:', files)
+
+df = pd.read_csv(files[0], on_bad_lines='skip')
+print(df.head())
+print('Колонки:', df.columns.tolist())
+
+# Значення ряду - остання колонка; у даних трапляються значення з символом '?', очищаємо їх
+value_col = df.columns[-1]
+series = pd.to_numeric(df[value_col].astype(str).str.replace('?', '', regex=False), errors='coerce')
+series = series.dropna().reset_index(drop=True)
+y_all = series.values.astype(float)
+print('Довжина ряду:', len(y_all), '| мін = %.1f, макс = %.1f, середнє = %.2f' % (y_all.min(), y_all.max(), y_all.mean()))
+
+plt.figure(figsize=(11, 3.8))
+plt.plot(y_all, lw=0.6)
+plt.xlabel('номер доби')
+plt.ylabel('температура, °C')
+plt.title('Щоденна мінімальна температура (Мельбурн, 1981-1990)')
+plt.grid(True)
+plt.show()
+
+L = 30        # кількість лагових ознак (попередніх значень ряду)
+
+def make_lags(s, L):
+    """Матриця ознак [y[k-1], ..., y[k-L]] та цільовий вектор y[k]."""
+    X = np.column_stack([s[L - j - 1: len(s) - j - 1] for j in range(L)])
+    return X, s[L:]
+
+X, y = make_lags(y_all, L)
+
+# Хронологічне розбиття 80 / 20 (без перемішування)
+n_train = int(0.8 * len(y))
+X_train, X_test = X[:n_train], X[n_train:]
+y_train, y_test = y[:n_train], y[n_train:]
+
+# Стандартизація ознак: параметри визначаємо лише за навчальною вибіркою
+scaler = StandardScaler().fit(X_train)
+Xs_train = scaler.transform(X_train)
+Xs_test = scaler.transform(X_test)
+
+print('Навчальна вибірка:', Xs_train.shape, '| тестова:', Xs_test.shape)
+
+def metrics(actual, predicted):
+    return {'RMSE': np.sqrt(mean_squared_error(actual, predicted)),
+            'MAE': mean_absolute_error(actual, predicted),
+            'R2': r2_score(actual, predicted)}
+
+lin = LinearRegression().fit(Xs_train, y_train)
+m_lin_tr = metrics(y_train, lin.predict(Xs_train))
+m_lin_te = metrics(y_test, lin.predict(Xs_test))
+
+print('Лінійна регресія')
+print('  навчальна: RMSE = %.4f, MAE = %.4f, R2 = %.4f' % tuple(m_lin_tr.values()))
+print('  тестова:   RMSE = %.4f, MAE = %.4f, R2 = %.4f' % tuple(m_lin_te.values()))
+
+alphas = np.logspace(-3, 5, 25)
+rmse_tr, rmse_te = [], []
+for a in alphas:
+    rd = Ridge(alpha=a).fit(Xs_train, y_train)
+    rmse_tr.append(np.sqrt(mean_squared_error(y_train, rd.predict(Xs_train))))
+    rmse_te.append(np.sqrt(mean_squared_error(y_test, rd.predict(Xs_test))))
+rmse_tr, rmse_te = np.array(rmse_tr), np.array(rmse_te)
+
+plt.figure(figsize=(8, 4.5))
+plt.semilogx(alphas, rmse_tr, 'o-', label='навчальна вибірка')
+plt.semilogx(alphas, rmse_te, 's-', label='тестова вибірка')
+plt.axhline(m_lin_te['RMSE'], color='gray', ls='--', label='лінійна регресія (тест)')
+plt.xlabel('α')
+plt.ylabel('RMSE')
+plt.title('Залежність точності Ridge-моделі від α')
+plt.grid(True, which='both')
+plt.legend()
+plt.show()
+
+i_best = np.argmin(rmse_te)
+print('Мінімум RMSE на тесті: α = %.4g, RMSE = %.4f' % (alphas[i_best], rmse_te[i_best]))
+print('Різниця тест - навчання при α = %.0e: %.4f' % (alphas[0], rmse_te[0] - rmse_tr[0]))
+print('RMSE на тесті при α = %.0e: %.4f (лінійна регресія: %.4f)' % (alphas[-1], rmse_te[-1], m_lin_te['RMSE']))
+
+tscv = TimeSeriesSplit(n_splits=5)
+cv_rmse = []
+for a in alphas:
+    scores = cross_val_score(Ridge(alpha=a), Xs_train, y_train, cv=tscv,
+                             scoring='neg_root_mean_squared_error')
+    cv_rmse.append(-scores.mean())
+cv_rmse = np.array(cv_rmse)
+
+best_alpha = alphas[np.argmin(cv_rmse)]
+print('Оптимальне α за крос-валідацією: %.4g (CV RMSE = %.4f)' % (best_alpha, cv_rmse.min()))
+
+plt.figure(figsize=(8, 4.5))
+plt.semilogx(alphas, cv_rmse, 'o-')
+plt.axvline(best_alpha, color='r', ls='--', label='оптимальне α = %.3g' % best_alpha)
+plt.xlabel('α')
+plt.ylabel('CV RMSE (TimeSeriesSplit)')
+plt.title('Підбір гіперпараметра α')
+plt.grid(True, which='both')
+plt.legend()
+plt.show()
+
+ridge = Ridge(alpha=best_alpha).fit(Xs_train, y_train)
+m_rid_te = metrics(y_test, ridge.predict(Xs_test))
+print('Ridge (α = %.3g), тест: RMSE = %.4f, MAE = %.4f, R2 = %.4f' % ((best_alpha,) + tuple(m_rid_te.values())))
+
+# AR(p) з тим самим p = L: коефіцієнти за навчальною частиною ряду
+train_series = y_all[: n_train + L]
+mu = train_series.mean()
+phi, sigma = yule_walker(train_series, order=L, method='mle')
+
+# Однокроковий прогноз на тестовій вибірці за реальними лагами
+pred_ar = mu + (X_test - mu) @ phi
+m_ar_te = metrics(y_test, pred_ar)
+
+summary = pd.DataFrame({
+    'Лінійна регресія': m_lin_te,
+    f'Ridge (α={best_alpha:.3g})': m_rid_te,
+    f'AR({L}), Юл-Уокер': m_ar_te,
+}).T
+print('Метрики на тестових даних:')
+print(summary.round(4))
+
+# Ваги Ridge для стандартизованих ознак; переводимо в масштаб початкових (°C) для порівняння з AR
+w_ridge = ridge.coef_ / scaler.scale_
+w_lin = lin.coef_ / scaler.scale_
+lags = np.arange(1, L + 1)
+
+plt.figure(figsize=(10, 4.5))
+plt.bar(lags - 0.2, w_ridge, width=0.4, label=f'Ridge (α = {best_alpha:.3g})')
+plt.bar(lags + 0.2, phi, width=0.4, label='AR, Юл-Уокер')
+plt.xlabel('лаг k')
+plt.ylabel('вага')
+plt.title('Вагові коефіцієнти моделей')
+plt.grid(True, axis='y')
+plt.legend()
+plt.show()
+
+top = np.argsort(-np.abs(ridge.coef_))[:5]
+print('Найбільші за модулем ваги Ridge (лаг: вага у стандартизованих ознаках):')
+for j in top:
+    print('  лаг %2d: %.4f' % (j + 1, ridge.coef_[j]))
+print('Сума модулів ваг: лінійна регресія = %.3f, Ridge = %.3f (стандартизовані ознаки)'
+      % (np.abs(lin.coef_).sum(), np.abs(ridge.coef_).sum()))
+print('Ваги для лагів 1-3 (°C): Ridge', np.round(w_ridge[:3], 4), '| AR', np.round(phi[:3], 4))
